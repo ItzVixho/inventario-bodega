@@ -1,717 +1,365 @@
 import React, { useState, useEffect } from 'react';
-import { supabase } from './supabaseClient';
-import { Html5QrcodeScanner, Html5Qrcode } from 'html5-qrcode';
+import { db } from './firebase';
+import { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc } from 'firebase/firestore';
+import emailjs from '@emailjs/browser';
+import { jsPDF } from 'jspdf';
 import { 
-  Package, 
-  QrCode, 
-  Search, 
-  SlidersHorizontal,
-  Menu,
-  ArrowLeft,
-  X,
-  Camera,
-  Lock,
-  User,
-  Key,
-  Home,
-  ShoppingCart,
-  PlusCircle,
-  LogOut,
-  Bot,
-  Send,
-  ChevronDown,
-  ChevronUp
+  Calendar, Clock, User, Home, Sparkles, ChevronRight, 
+  CheckCircle2, Phone, Lock, Trash2, Palette, MessageCircle, Mail
 } from 'lucide-react';
 
-const USUARIOS_PERMITIDOS = ['vicente', 'damian'];
+const getNext7Days = () => {
+  const days = [];
+  const date = new Date();
+  const weekDays = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
+  for (let i = 0; i < 7; i++) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const dayNum = String(date.getDate()).padStart(2, '0');
+    
+    days.push({
+      id: `${year}-${month}-${dayNum}`,
+      displayWeek: weekDays[date.getDay()],
+      displayDay: date.getDate(),
+      fullDate: date.toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' })
+    });
+    date.setDate(date.getDate() + 1);
+  }
+  return days;
+};
+
+const availableTimes = ['10:00', '11:00', '12:00', '15:00', '16:00', '17:00', '18:00'];
+
+// Estética Corporativa VMC Digital Web
+const theme = {
+  bg: '#F4F6F9', cardBg: '#FFFFFF', primary: '#1E3A8A', primaryDark: '#1E40AF', 
+  secondary: '#9CA3AF', textDark: '#1F2937', textLight: '#6B7280', border: '#E5E7EB',
+  error: '#DC2626', whatsapp: '#25D366'
+};
+
+const styles = {
+  container: { fontFamily: '"Montserrat", sans-serif', backgroundColor: theme.bg, color: theme.textDark, minHeight: '100vh', display: 'flex', flexDirection: 'column', width: '100%', maxWidth: '450px', margin: '0 auto', position: 'relative', overflowX: 'hidden', boxShadow: '0 0 20px rgba(0,0,0,0.05)' },
+  header: { backgroundColor: theme.primary, padding: '25px 20px', textAlign: 'center', borderBottomLeftRadius: '25px', borderBottomRightRadius: '25px', marginBottom: '20px', color: '#fff', boxShadow: '0 4px 15px rgba(30,58,138,0.2)' },
+  content: { padding: '0 20px', flex: 1, paddingBottom: '90px', width: '100%', boxSizing: 'border-box' },
+  accordionCard: { backgroundColor: theme.cardBg, borderRadius: '12px', overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,0.03)' },
+  navBar: { position: 'fixed', bottom: 0, width: '100%', maxWidth: '450px', backgroundColor: theme.cardBg, display: 'flex', justifyContent: 'space-around', padding: '15px 0', borderTop: `1px solid ${theme.border}`, zIndex: 1000 },
+  dateScroll: { display: 'flex', overflowX: 'auto', gap: '10px', paddingBottom: '10px', scrollbarWidth: 'none' },
+  timeGrid: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' },
+  categoryCard: { backgroundColor: theme.cardBg, border: `1px solid ${theme.border}`, borderRadius: '16px', padding: '20px', display: 'flex', alignItems: 'center', gap: '15px', marginBottom: '15px', cursor: 'pointer', boxShadow: '0 2px 10px rgba(0,0,0,0.02)' }
+};
 
 export default function App() {
-  const [usuarioActivo, setUsuarioActivo] = useState(null);
-  const [inputUsuario, setInputUsuario] = useState('');
-  const [inputPassword, setInputPassword] = useState('');
-  const [errorLogin, setErrorLogin] = useState('');
-  const [claveLocal, setClaveLocal] = useState('12344');
-
-  const [horaInicioSesion, setHoraInicioSesion] = useState(null);
-
-  const [tab, setTab] = useState('home');
-  const [productos, setProductos] = useState([]);
-  const [busqueda, setBusqueda] = useState('');
-  const [orden, setOrden] = useState('nombre_asc');
-  const [categoriaSeleccionada, setCategoriaSeleccionada] = useState('todas');
+  const [currentTab, setCurrentTab] = useState('home');
+  const [activeCategory, setActiveCategory] = useState(null); 
+  const [selectedService, setSelectedService] = useState(null);
   
-  // Estados para menús animados
-  const [mostrarMenuFiltros, setMostrarMenuFiltros] = useState(false);
-  const [menuUsuarioAbierto, setMenuUsuarioAbierto] = useState(false);
-  const [chatIAAbierto, setChatIAAbierto] = useState(false);
+  const upcomingDays = getNext7Days();
+  const [bookingDate, setBookingDate] = useState(upcomingDays[0].id);
+  const [bookingTime, setBookingTime] = useState('');
+  const [clientData, setClientData] = useState({ name: '', phone: '', email: '' });
+  
+  const [showSuccess, setShowSuccess] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
 
-  const [escaneado, setEscaneado] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [camaraActiva, setCamaraActiva] = useState(false);
-  const [productoDetalle, setProductoDetalle] = useState(null);
+  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
+  const [loginData, setLoginData] = useState({ user: '', pass: '' });
+  const [loginError, setLoginError] = useState('');
+  
+  const [appointments, setAppointments] = useState([]);
 
-  // Modal Ajuste Individual
-  const [mostrarModalAjuste, setMostrarModalAjuste] = useState(false);
-  const [sectorAjuste, setSectorAjuste] = useState('bodega');
-  const [pasoAjuste, setPasoAjuste] = useState(1);
+  const services = [
+    { id: 1, category: 'Pestañas', name: 'Extensiones Clásicas', description: 'Técnica 1 a 1 para un look natural.', price: 20000 },
+    { id: 2, category: 'Pestañas', name: 'Volumen Ruso', description: 'Abanicos para mayor densidad.', price: 25000 },
+    { id: 3, category: 'Uñas', name: 'Esmaltado Permanente', description: 'Esmaltado en gel con diseño.', price: 12000 }
+  ];
 
-  // Venta del Día
-  const [vistaActivaHome, setVistaActivaHome] = useState(null); 
-  const [carritoVenta, setCarritoVenta] = useState([]);
-  const [busquedaVenta, setBusquedaVenta] = useState('');
-
-  // Ingreso Mercadería
-  const [busquedaIngreso, setBusquedaIngreso] = useState('');
-  const [prodIngresoSeleccionado, setProdIngresoSeleccionado] = useState(null);
-  const [cantidadIngreso, setCantidadIngreso] = useState(1);
-  const [sectorIngreso, setSectorIngreso] = useState('bodega');
-  const [gondolaIngreso, setGondolaIngreso] = useState('001/001/001');
-
-  // IA Conversacional
-  const [mensajeIA, setMensajeIA] = useState('');
-  const [historialIA, setHistorialIA] = useState([
-    { remitente: 'ia', texto: '¡Hola! Escribe "vendí 2 aceite" o "saca 1 arroz" para armar tu recuento del día.' }
-  ]);
-
-  // Carga inicial y persistencia de sesión
+  // Sincronización con Firebase en tiempo real
   useEffect(() => {
-    const sesionGuardada = localStorage.getItem('usuario_almacen');
-    const horaGuardada = localStorage.getItem('hora_inicio_sesion');
-    
-    if (sesionGuardada) {
-      setUsuarioActivo(sesionGuardada);
-      if (horaGuardada) setHoraInicioSesion(horaGuardada);
-    }
-    fetchClaveLocal();
+    const q = query(collection(db, 'appointments_demo'), orderBy('timestamp', 'desc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const appts = [];
+      snapshot.forEach((doc) => {
+        appts.push({ id: doc.id, ...doc.data() });
+      });
+      setAppointments(appts);
+    });
+    return () => unsubscribe();
   }, []);
 
-  const fetchClaveLocal = async () => {
-    const { data } = await supabase.from('configuracion').select('valor').eq('clave', 'clave_local').single();
-    if (data?.valor) setClaveLocal(data.valor);
+  const generatePDF = (reservationData) => {
+    const doc = new jsPDF();
+    doc.setTextColor(30, 58, 138);
+    doc.setFontSize(22);
+    doc.text('VMC Digital Web', 105, 20, { align: 'center' });
+    
+    doc.setTextColor(100);
+    doc.setFontSize(12);
+    doc.text('Comprobante de Reserva Oficial', 105, 30, { align: 'center' });
+    
+    doc.setTextColor(40);
+    doc.setFontSize(14);
+    doc.text(`Cliente: ${reservationData.clientName}`, 20, 50);
+    doc.text(`Servicio: ${reservationData.serviceName}`, 20, 60);
+    doc.text(`Fecha: ${reservationData.dateStr}`, 20, 70);
+    doc.text(`Hora: ${reservationData.time}`, 20, 80);
+    doc.text(`Valor Referencial: $${reservationData.price.toLocaleString('es-CL')}`, 20, 90);
+    
+    doc.setFontSize(10);
+    doc.setTextColor(150);
+    doc.text('Este es un documento autogenerado por el sistema de VMC Digital Web.', 105, 280, { align: 'center' });
+    
+    doc.save(`Reserva_${reservationData.clientName.replace(/\s/g, '_')}.pdf`);
   };
 
-  const fetchProductos = async () => {
-    setLoading(true);
-    const { data, error } = await supabase.from('productos').select('*, ubicaciones(codigo_qr, zona, estante, nivel)');
-    if (!error) {
-      setProductos(data || []);
-    } else {
-      console.error('Error cargando inventario:', error);
-    }
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    if (usuarioActivo) fetchProductos();
-  }, [usuarioActivo]);
-
-  // Auth y Sesión
-  const handleLogin = async (e) => {
+  const handleBookingSubmit = async (e) => {
     e.preventDefault();
-    setErrorLogin('');
-    const userClean = inputUsuario.trim().toLowerCase();
-
-    if (!USUARIOS_PERMITIDOS.includes(userClean) || inputPassword !== claveLocal) {
-      setErrorLogin('Credenciales incorrectas o usuario no autorizado.');
+    if (!bookingTime || !clientData.name || !clientData.phone || !clientData.email) {
+      setFormError('Por favor, completa todos los datos y selecciona una hora.');
       return;
     }
-
-    const nombreFormateado = userClean.charAt(0).toUpperCase() + userClean.slice(1);
-    const horaActual = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    setUsuarioActivo(nombreFormateado);
-    setHoraInicioSesion(horaActual);
-    localStorage.setItem('usuario_almacen', nombreFormateado);
-    localStorage.setItem('hora_inicio_sesion', horaActual);
-
-    await supabase.from('historial_sesiones').insert([{ tipo: 'inicio', usuario: nombreFormateado }]);
-  };
-
-  // Confirmación al cerrar sesión
-  const handleLogout = async () => {
-    if (!window.confirm("¿Estás seguro que deseas cerrar la sesión?")) {
-      setMenuUsuarioAbierto(false);
-      return;
-    }
-
-    if (usuarioActivo) {
-      await supabase.from('historial_sesiones').insert([{ tipo: 'cierre', usuario: usuarioActivo }]);
-    }
-    localStorage.removeItem('usuario_almacen');
-    localStorage.removeItem('hora_inicio_sesion');
-    setUsuarioActivo(null);
-    setHoraInicioSesion(null);
-    setInputUsuario('');
-    setInputPassword('');
-    setTab('home');
-    setVistaActivaHome(null);
-    setMenuUsuarioAbierto(false);
-  };
-
-  // Manejo de Cámara seguro
-  useEffect(() => {
-    let scanner = null;
-    if (tab === 'escaner' && camaraActiva) {
-      scanner = new Html5QrcodeScanner("reader", { fps: 10, qrbox: { width: 250, height: 250 } }, false);
-      scanner.render(
-        (decodedText) => {
-          setEscaneado(decodedText);
-          setCamaraActiva(false);
-          if (scanner) scanner.clear().catch(() => {});
-          const prodEncontrado = productos.find(p => p.sku === decodedText);
-          if (prodEncontrado) setProductoDetalle(prodEncontrado);
-        },
-        (error) => {}
-      );
-    }
-    return () => {
-      if (scanner) scanner.clear().catch(() => {});
+    
+    setIsLoading(true);
+    const dateObjSelected = upcomingDays.find(d => d.id === bookingDate);
+    const reservationData = {
+      clientName: clientData.name.trim(),
+      phone: clientData.phone.trim(),
+      email: clientData.email.trim(),
+      serviceName: selectedService.name,
+      price: selectedService.price,
+      dateStr: dateObjSelected.fullDate,
+      time: bookingTime,
+      timestamp: Date.now()
     };
-  }, [tab, camaraActiva, productos]);
 
-  const cambiarTab = (nuevaTab) => {
-    setTab(nuevaTab);
-    setCamaraActiva(false);
-    setProductoDetalle(null);
-    setVistaActivaHome(null);
-    setMenuUsuarioAbierto(false);
+    try {
+      // 1. Guardar en Firebase (Usamos colección demo para no mezclar)
+      await addDoc(collection(db, 'appointments_demo'), reservationData);
+
+      // 2. Enviar Correo con EmailJS
+      const templateParams = {
+        to_name: reservationData.clientName,
+        to_email: reservationData.email,
+        service_name: reservationData.serviceName,
+        date: reservationData.dateStr,
+        time: reservationData.time,
+        price: reservationData.price.toLocaleString('es-CL')
+      };
+
+      await emailjs.send(
+        'service_tbshmcw', // Tu Service ID
+        'template_718oq3d', // Tu Template ID
+        templateParams,
+        'fci0b8Fvn9w0kxPdv' // Tu Public Key
+      );
+
+      // 3. Generar PDF Automático
+      generatePDF(reservationData);
+
+      setShowSuccess(true);
+      setFormError('');
+    } catch (error) {
+      console.error("Error al procesar reserva: ", error);
+      setFormError('Hubo un error al procesar tu reserva. Intenta de nuevo.');
+    }
+    setIsLoading(false);
   };
 
-  // Utilidades
-  const categoriasUnicas = ['todas', ...new Set(productos.map(p => p.categoria).filter(Boolean))];
-  const esPesable = (prod) => {
-    const unidad = (prod?.unidad_medida || '').toLowerCase();
-    const nombre = (prod?.nombre || '').toLowerCase();
-    return unidad.includes('kg') || nombre.includes('kg') || nombre.includes('kilo') || nombre.includes('pan') || nombre.includes('queso');
-  };
-  const formatStock = (val, prod) => {
-    const num = Number(val || 0);
-    return esPesable(prod) ? `${num.toFixed(2)} kg` : `${Math.round(num)}`;
+  const resetBooking = () => {
+    setShowSuccess(false);
+    setSelectedService(null);
+    setCurrentTab('home');
+    setBookingTime('');
+    setClientData({ name: '', phone: '', email: '' });
   };
 
-  // Lógica del Carrito y Recuento
-  const agregarAlCarrito = (prod, cantidadExtra = null) => {
-    setCarritoVenta(prev => {
-      const existe = prev.find(item => item.id === prod.id);
-      const paso = cantidadExtra !== null ? Number(cantidadExtra) : (esPesable(prod) ? 0.5 : 1);
-      if (existe) {
-        return prev.map(item => item.id === prod.id ? { ...item, cantidad: Number((item.cantidad + paso).toFixed(3)) } : item);
-      }
-      return [...prev, { ...prod, cantidad: paso }];
-    });
-  };
-
-  const cambiarCantidadCarrito = (id, delta) => {
-    setCarritoVenta(prev => prev.map(item => {
-      if (item.id === id) {
-        const nuevaCant = Math.max(0, Number((item.cantidad + delta).toFixed(3)));
-        return { ...item, cantidad: nuevaCant };
-      }
-      return item;
-    }).filter(item => item.cantidad > 0)); 
-  };
-
-  // Venta Masiva
-  const confirmarVentaDelDia = async () => {
-    if (carritoVenta.length === 0) return;
-    if (!window.confirm("¿Confirmar el recuento definitivo y descontar el stock de la base de datos?")) return;
-
-    setLoading(true);
-    const promesasActualizacion = carritoVenta.map(async (item) => {
-      const productoActual = productos.find(p => p.id === item.id);
-      const stockSalaActual = Number(productoActual?.stock_sala ?? item.stock_sala ?? 0);
-      const nuevoStockSala = Math.max(0, Number((stockSalaActual - item.cantidad).toFixed(3)));
-      return supabase.from('productos').update({ stock_sala: nuevoStockSala }).eq('id', item.id);
-    });
-
-    const resultados = await Promise.all(promesasActualizacion);
-    const errorOcurrido = resultados.some(res => res.error);
-
-    setLoading(false);
-    if (!errorOcurrido) {
-      alert("¡Recuento exitoso! Stock actualizado correctamente.");
-      setCarritoVenta([]);
-      setVistaActivaHome(null);
-      fetchProductos(); 
-    } else {
-      alert("Hubo un error de conexión con algunos productos. Revisa tu internet.");
+  const handleDeleteAppointment = async (id, clientName) => {
+    if (window.confirm(`¿Eliminar la reserva de prueba de ${clientName}?`)) {
+      await deleteDoc(doc(db, 'appointments_demo', id));
     }
   };
 
-  // Ingreso Mercadería
-  const confirmarIngresoMercaderia = async (e) => {
+  const handleAdminLogin = (e) => {
     e.preventDefault();
-    if (!prodIngresoSeleccionado || !cantidadIngreso) return;
-
-    const cant = Number(cantidadIngreso);
-    if (isNaN(cant) || cant <= 0) return alert("Ingresa una cantidad válida.");
-
-    const campo = sectorIngreso === 'sala' ? 'stock_sala' : 'stock_actual';
-    const valorActual = Number(prodIngresoSeleccionado[campo] || 0);
-    const nuevoValor = Number((valorActual + cant).toFixed(3));
-
-    setLoading(true);
-    const { error } = await supabase.from('productos').update({ [campo]: nuevoValor }).eq('id', prodIngresoSeleccionado.id);
-    setLoading(false);
-
-    if (!error) {
-      alert(`¡Ingreso de ${cant} registrado en ${sectorIngreso.toUpperCase()} con éxito!`);
-      setVistaActivaHome(null);
-      setProdIngresoSeleccionado(null);
-      setCantidadIngreso(1);
-      setBusquedaIngreso('');
-      fetchProductos(); 
+    if (loginData.user === 'demo' && loginData.pass === '1234') { 
+      setIsAdminLoggedIn(true); 
+      setLoginError(''); 
     } else {
-      alert("Error al guardar en el servidor. Verifica tu conexión.");
+      setLoginError('Usa usuario: demo / clave: 1234');
     }
   };
 
-  // Asistente IA 
-  const enviarComandoIA = async (e) => {
-    e.preventDefault();
-    if (!mensajeIA.trim()) return;
-
-    const texto = mensajeIA.trim();
-    const textoLower = texto.toLowerCase();
-    const nuevoHistorial = [...historialIA, { remitente: 'usuario', texto }];
-    setHistorialIA(nuevoHistorial);
-    setMensajeIA('');
-
-    let respuestaIA = "No entendí la acción. Usa verbos como 'vendi', 'saca' o 'reporte'.";
-    const palabrasVenta = ['vende', 'vendí', 'vendi', 'vendio', 'saca', 'sácate', 'salida', 'descuenta', 'anota'];
-    const esComandoVenta = palabrasVenta.some(p => textoLower.includes(p));
-
-    if (esComandoVenta) {
-      const matchNum = texto.match(/\d+(\.\d+)?/);
-      const cantidad = matchNum ? parseFloat(matchNum[0]) : 1;
-
-      let textoProducto = textoLower;
-      palabrasVenta.forEach(p => { textoProducto = textoProducto.replace(p, ''); });
-      if (matchNum) textoProducto = textoProducto.replace(matchNum[0], '');
-      
-      const tokens = textoProducto.split(' ').map(t => t.trim()).filter(t => t.length > 2 && !['del','con','por','un','una','dos','kilo','litro'].includes(t));
-
-      let productoElegido = null;
-      let puntajeMaximo = 0;
-
-      productos.forEach(p => {
-        const nombreProd = p.nombre.toLowerCase();
-        let puntaje = 0;
-        tokens.forEach(token => {
-          if (nombreProd.includes(token)) puntaje += 1;
-        });
-        if (puntaje > puntajeMaximo) {
-          puntajeMaximo = puntaje;
-          productoElegido = p;
-        }
-      });
-
-      if (productoElegido) {
-        agregarAlCarrito(productoElegido, cantidad);
-        respuestaIA = `✅ IA: Se agregaron ${cantidad} un. de ${productoElegido.nombre} al recuento de hoy.`;
-      } else {
-        respuestaIA = `⚠️ IA: No reconocí el producto. Intenta con un nombre más específico (ej: "aceite vegetal").`;
-      }
-    } else if (textoLower.includes('reporte') || textoLower.includes('falta') || textoLower.includes('critico') || textoLower.includes('crítico')) {
-      const criticos = productos.filter(p => (Number(p.stock_actual) + Number(p.stock_sala)) <= Number(p.stock_minimo || 2));
-      if (criticos.length > 0) {
-        respuestaIA = `📊 Productos en riesgo:\n- ` + criticos.map(p => `${p.nombre} (Quedan: ${Number(p.stock_actual)+Number(p.stock_sala)})`).join('\n- ');
-      } else {
-        respuestaIA = "📊 Reporte: El inventario está impecable y bien abastecido.";
-      }
-    }
-
-    setHistorialIA(prev => [...prev, { remitente: 'ia', texto: respuestaIA }]);
-  };
-
-  // Filtros y Ordenamiento
-  const productosFiltrados = productos
-    .filter(p => {
-      const busq = busqueda.toLowerCase();
-      const coincide = p.nombre?.toLowerCase().includes(busq) || p.categoria?.toLowerCase().includes(busq) || p.sku?.toLowerCase().includes(busq);
-      const coincideCat = categoriaSeleccionada === 'todas' || p.categoria === categoriaSeleccionada;
-      return coincide && coincideCat;
-    })
-    .sort((a, b) => {
-      const totalA = Number(a.stock_actual || 0) + Number(a.stock_sala || 0);
-      const totalB = Number(b.stock_actual || 0) + Number(b.stock_sala || 0);
-      if (orden === 'nombre_asc') return a.nombre.localeCompare(b.nombre);
-      if (orden === 'nombre_desc') return b.nombre.localeCompare(a.nombre);
-      if (orden === 'cant_desc') return totalB - totalA;
-      if (orden === 'cant_asc') return totalA - totalB;
-      return 0;
-    });
-
-  // PANTALLA DE ACCESO
-  if (!usuarioActivo) {
-    return (
-      <div style={{ width: '100vw', minHeight: '100vh', background: '#032b80', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px', fontFamily: 'system-ui, -apple-system, sans-serif', boxSizing: 'border-box' }}>
-        <div style={{ background: '#fff', width: '100%', maxWidth: '380px', borderRadius: '20px', padding: '28px 24px', boxShadow: '0 10px 25px rgba(0,0,0,0.3)', textAlign: 'center' }}>
-          <div style={{ width: '60px', height: '60px', background: '#e0f2fe', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px auto' }}>
-            <Lock size={28} color="#032b80" />
-          </div>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 900, color: '#032b80', margin: '0 0 2px 0', letterSpacing: '1px' }}>VICENTE BETA</h1>
-          <p style={{ margin: '0 0 24px 0', fontSize: '0.85rem', color: '#64748b', fontWeight: 600 }}>Acceso Seguro al Sistema</p>
-
-          <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div style={{ textAlign: 'left' }}>
-              <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#475569', display: 'block', marginBottom: '6px' }}>USUARIO</label>
-              <div style={{ display: 'flex', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '10px 12px' }}>
-                <User size={18} color="#94a3b8" style={{ marginRight: '8px' }} />
-                <input type="text" placeholder="Ej: Vicente" value={inputUsuario} onChange={(e) => setInputUsuario(e.target.value)} style={{ border: 'none', outline: 'none', background: 'transparent', width: '100%', fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }} required />
-              </div>
-            </div>
-
-            <div style={{ textAlign: 'left' }}>
-              <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#475569', display: 'block', marginBottom: '6px' }}>CONTRASEÑA LOCAL</label>
-              <div style={{ display: 'flex', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '10px 12px' }}>
-                <Key size={18} color="#94a3b8" style={{ marginRight: '8px' }} />
-                <input type="password" placeholder="PIN de acceso" value={inputPassword} onChange={(e) => setInputPassword(e.target.value)} style={{ border: 'none', outline: 'none', background: 'transparent', width: '100%', fontSize: '0.95rem', color: '#0f172a' }} required />
-              </div>
-            </div>
-
-            {errorLogin && <p style={{ color: '#dc2626', fontSize: '0.8rem', fontWeight: 700, margin: '4px 0 0 0', textAlign: 'left' }}>{errorLogin}</p>}
-
-            <button type="submit" style={{ width: '100%', marginTop: '10px', padding: '14px', background: '#032b80', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, fontSize: '1rem', cursor: 'pointer', boxShadow: '0 4px 10px rgba(3,43,128,0.3)' }}>Ingresar al Almacén</button>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
-  // PANTALLA PRINCIPAL INTERFAZ
   return (
-    <div style={{ width: '100%', minHeight: '100vh', fontFamily: 'system-ui, -apple-system, sans-serif', background: '#f1f5f9', paddingBottom: '85px', color: '#1e293b', boxSizing: 'border-box' }}>
-      
-      {/* HEADER DINÁMICO */}
-      <header style={{ background: '#032b80', color: '#fff', padding: '16px', position: 'sticky', top: 0, zIndex: 30, boxShadow: '0 2px 8px rgba(0,0,0,0.2)', width: '100%', boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        
-        {/* Lado Izquierdo: Botón Volver o Título Principal */}
-        {productoDetalle || vistaActivaHome ? (
-          <button onClick={() => { setProductoDetalle(null); setVistaActivaHome(null); }} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.9rem', fontWeight: 600 }}>
-            <ArrowLeft size={20} /> Volver
-          </button>
-        ) : (
-          <h1 style={{ fontSize: '1.25rem', fontWeight: 900, margin: 0, letterSpacing: '1px' }}>VICENTE BETA</h1>
-        )}
+    <>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600;700&display=swap');
+        body { margin: 0; background-color: #EAECEF; -webkit-tap-highlight-color: transparent; }
+        .fade-in { animation: fadeIn 0.4s ease; }
+        .smooth-enter { animation: softFadeSlide 0.4s cubic-bezier(0.2, 0.8, 0.2, 1); }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes softFadeSlide { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+        .btn-main { background-color: ${theme.primary}; color: white; border: none; padding: 14px 30px; border-radius: 30px; font-family: 'Montserrat', sans-serif; font-size: 1rem; font-weight: 600; cursor: pointer; width: 100%; transition: background 0.3s; }
+        .btn-main:hover { background-color: ${theme.primaryDark}; }
+        .btn-main:disabled { background-color: ${theme.secondary}; cursor: not-allowed; }
+        .form-input { width: 100%; padding: 14px; border-radius: 12px; border: 1px solid ${theme.border}; background-color: ${theme.bg}; color: ${theme.textDark}; font-size: 0.95rem; box-sizing: border-box; outline: none; transition: border 0.3s; }
+        .form-input:focus { border: 1px solid ${theme.primary}; }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+      `}</style>
 
-        {/* Título Central (Solo visible en Vistas Activas) */}
-        {(productoDetalle || vistaActivaHome) && (
-           <h1 style={{ fontSize: '1rem', fontWeight: 800, margin: 0, letterSpacing: '0.5px', position: 'absolute', left: '50%', transform: 'translateX(-50%)' }}>
-             {vistaActivaHome === 'venta' ? 'VENTA DEL DÍA' : vistaActivaHome === 'ingreso' ? 'INGRESAR MERC.' : 'DETALLE'}
-           </h1>
-        )}
+      <div style={styles.container}>
+        <header style={styles.header}>
+          <h1 style={{ fontSize: '1.4rem', margin: 0, fontWeight: 700 }}>VMC Digital Web</h1>
+          <p style={{ fontSize: '0.85rem', margin: '5px 0 0 0', opacity: 0.9 }}>Demo Oficial de Agendamiento</p>
+        </header>
 
-        {/* Lado Derecho: Menú Hamburguesa Animado */}
-        <div style={{ position: 'relative' }}>
-          <button 
-            onClick={() => setMenuUsuarioAbierto(!menuUsuarioAbierto)} 
-            style={{ background: 'transparent', border: 'none', color: '#fff', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}
-          >
-            {menuUsuarioAbierto ? <X size={26} /> : <Menu size={26} />}
-          </button>
-
-          {/* Menú Desplegable Flotante */}
-          <div style={{
-            position: 'absolute', right: 0, top: '45px', background: '#fff', color: '#0f172a',
-            borderRadius: '12px', boxShadow: '0 4px 20px rgba(0,0,0,0.15)', width: '230px',
-            maxHeight: menuUsuarioAbierto ? '300px' : '0px', opacity: menuUsuarioAbierto ? 1 : 0,
-            overflow: 'hidden', transition: 'max-height 0.3s ease, opacity 0.3s ease, border 0.3s', zIndex: 50,
-            border: menuUsuarioAbierto ? '1px solid #cbd5e1' : '1px solid transparent'
-          }}>
-            <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px' }}>
-                <div style={{ width: '40px', height: '40px', background: '#e0f2fe', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <User size={20} color="#0284c7" />
-                </div>
-                <div>
-                  <span style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 700, display: 'block' }}>USUARIO</span>
-                  <span style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>{usuarioActivo}</span>
-                </div>
+        <main style={styles.content}>
+          {currentTab === 'home' && !activeCategory && (
+            <div className="smooth-enter">
+              <h2 style={{ fontSize: '1.2rem', textAlign: 'center', marginBottom: '20px', fontWeight: 600 }}>Prueba nuestro sistema interactivo</h2>
+              <div style={styles.categoryCard} onClick={() => setActiveCategory('Pestañas')}>
+                <Sparkles size={26} color={theme.primary} />
+                <div style={{ flex: 1 }}><strong>Pestañas</strong><p style={{ margin: 0, fontSize: '0.8rem', color: theme.textLight }}>Demo Extensiones</p></div>
+                <ChevronRight size={20} color={theme.textLight} />
               </div>
-
-              <div>
-                <span style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 700, display: 'block' }}>HORA DE INICIO</span>
-                <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#334155' }}>{horaInicioSesion} hrs</span>
+              <div style={styles.categoryCard} onClick={() => setActiveCategory('Uñas')}>
+                <Palette size={26} color={theme.primary} />
+                <div style={{ flex: 1 }}><strong>Uñas</strong><p style={{ margin: 0, fontSize: '0.8rem', color: theme.textLight }}>Demo Manicura</p></div>
+                <ChevronRight size={20} color={theme.textLight} />
               </div>
-
-              <button onClick={handleLogout} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '8px', padding: '12px', fontWeight: 800, fontSize: '0.9rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', width: '100%', marginTop: '4px' }}>
-                <LogOut size={18} /> Cerrar Sesión
-              </button>
-
             </div>
-          </div>
-        </div>
-      </header>
+          )}
 
-      {/* FONDO OSCURO PARA CERRAR EL MENÚ HAMBURGUESA AL TOCAR AFUERA */}
-      {menuUsuarioAbierto && (
-        <div 
-          onClick={() => setMenuUsuarioAbierto(false)} 
-          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }} 
-        />
-      )}
-
-      {/* CONTENIDO SCROLLABLE */}
-      <main style={{ padding: '16px', width: '100%', margin: '0 auto', minHeight: 'calc(100vh - 145px)', boxSizing: 'border-box' }}>
-        
-        {/* VISTA: HOME (DASHBOARD) */}
-        {tab === 'home' && !productoDetalle && !vistaActivaHome && (
-          <div style={{ maxWidth: '440px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-              <button onClick={() => setVistaActivaHome('venta')} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '16px 12px', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', boxShadow: '0 2px 6px rgba(0,0,0,0.04)', position: 'relative' }}>
-                <ShoppingCart size={24} color="#0284c7" />
-                <span style={{ fontSize: '0.85rem', fontWeight: 800, color: '#0f172a' }}>Venta del Día</span>
-                {carritoVenta.length > 0 && (
-                  <span style={{ position: 'absolute', top: '8px', right: '8px', background: '#0284c7', color: '#fff', fontSize: '0.7rem', fontWeight: 800, padding: '2px 6px', borderRadius: '10px' }}>
-                    {carritoVenta.reduce((acc, item) => acc + item.cantidad, 0)}
-                  </span>
-                )}
+          {currentTab === 'home' && activeCategory && (
+            <div className="smooth-enter">
+              <button style={{ background: 'none', border: 'none', color: theme.textLight, marginBottom: '15px', cursor: 'pointer', display: 'flex', alignItems: 'center', fontWeight: 500 }} onClick={() => setActiveCategory(null)}>
+                <ChevronRight size={18} style={{ transform: 'rotate(180deg)' }} /> Volver a categorías
               </button>
-
-              <button onClick={() => setVistaActivaHome('ingreso')} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '16px 12px', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', boxShadow: '0 2px 6px rgba(0,0,0,0.04)' }}>
-                <PlusCircle size={24} color="#16a34a" />
-                <span style={{ fontSize: '0.85rem', fontWeight: 800, color: '#0f172a' }}>Ingresar Mercadería</span>
-              </button>
+              <h2 style={{ fontSize: '1.2rem', marginBottom: '15px', fontWeight: 600 }}>Servicios de {activeCategory}</h2>
+              {services.filter(s => s.category === activeCategory).map(service => (
+                <div key={service.id} style={{ ...styles.accordionCard, padding: '20px', marginBottom: '12px', border: `1px solid ${theme.border}` }}>
+                  <h3 style={{ margin: '0 0 8px 0', fontSize: '1.05rem', color: theme.primaryDark }}>{service.name}</h3>
+                  <p style={{ fontSize: '0.85rem', color: theme.textLight, margin: '0 0 15px 0', lineHeight: 1.4 }}>{service.description}</p>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ fontSize: '1.1rem', color: theme.textDark }}>${service.price.toLocaleString('es-CL')}</strong>
+                    <button style={{ backgroundColor: theme.primary, color: '#fff', border: 'none', padding: '10px 20px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer' }} onClick={() => { setSelectedService(service); setCurrentTab('book'); }}>Agendar Prueba</button>
+                  </div>
+                </div>
+              ))}
             </div>
+          )}
 
-            {/* ASISTENTE IA PRO (Acordeón Plegable con Chat más grande) */}
-            <div style={{ background: '#fff', borderRadius: '12px', border: '1px solid #cbd5e1', boxShadow: '0 4px 12px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
-              
-              <div 
-                onClick={() => setChatIAAbierto(!chatIAAbierto)}
-                style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer', background: chatIAAbierto ? '#f8fafc' : '#fff', borderBottom: chatIAAbierto ? '1px solid #e2e8f0' : 'none', transition: 'background 0.2s ease' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#032b80' }}>
-                  <Bot size={20} />
-                  <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>Asistente de Chat</h3>
-                </div>
-                <div style={{ color: '#64748b' }}>
-                  {chatIAAbierto ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
-                </div>
-              </div>
-
-              {/* Contenido del Chat Animado */}
-              <div 
-                style={{ 
-                  maxHeight: chatIAAbierto ? '500px' : '0px', 
-                  opacity: chatIAAbierto ? 1 : 0, 
-                  transition: 'max-height 0.3s ease-in-out, opacity 0.3s ease-in-out',
-                  overflow: 'hidden' 
-                }}
-              >
-                <div style={{ padding: '16px' }}>
-                  {/* Altura del chat aumentada a 240px */}
-                  <div style={{ background: '#f8fafc', borderRadius: '8px', padding: '10px', height: '240px', overflowY: 'auto', marginBottom: '10px', display: 'flex', flexDirection: 'column', gap: '6px', border: '1px solid #e2e8f0' }}>
-                    {historialIA.map((msg, idx) => (
-                      <div key={idx} style={{ fontSize: '0.85rem', padding: '8px 12px', borderRadius: '8px', background: msg.remitente === 'usuario' ? '#e0f2fe' : '#fff', alignSelf: msg.remitente === 'usuario' ? 'flex-end' : 'flex-start', border: '1px solid #cbd5e1', maxWidth: '85%', whiteSpace: 'pre-line' }}>
-                        {msg.texto}
+          {currentTab === 'book' && !showSuccess && (
+            <div className="smooth-enter">
+              <button style={{ background: 'none', border: 'none', color: theme.textLight, marginBottom: '15px', cursor: 'pointer', display: 'flex', alignItems: 'center' }} onClick={() => setCurrentTab('home')}>
+                <ChevronRight size={18} style={{ transform: 'rotate(180deg)' }} /> Volver
+              </button>
+              <div style={{ ...styles.accordionCard, padding: '20px', border: `1px solid ${theme.border}` }}>
+                <h3 style={{ margin: '0 0 15px 0', color: theme.primaryDark }}>{selectedService?.name}</h3>
+                <form onSubmit={handleBookingSubmit}>
+                  <label style={{ fontSize: '0.9rem', fontWeight: 600, color: theme.textDark }}>Paso 1: Elige tu Día</label>
+                  <div style={{ ...styles.dateScroll, marginTop: '10px' }} className="hide-scrollbar">
+                    {upcomingDays.map(day => (
+                      <div key={day.id} onClick={() => setBookingDate(day.id)} style={{ minWidth: '65px', padding: '12px 5px', textAlign: 'center', borderRadius: '12px', cursor: 'pointer', backgroundColor: bookingDate === day.id ? theme.primary : theme.bg, color: bookingDate === day.id ? '#fff' : theme.textDark, border: `1px solid ${bookingDate === day.id ? theme.primary : theme.border}`, transition: 'all 0.2s' }}>
+                        <span style={{ fontSize: '0.7rem', display: 'block', fontWeight: 500 }}>{day.displayWeek}</span>
+                        <span style={{ fontSize: '1.2rem', fontWeight: 700, marginTop: '2px', display: 'block' }}>{day.displayDay}</span>
                       </div>
                     ))}
                   </div>
-                  <form onSubmit={enviarComandoIA} style={{ display: 'flex', gap: '6px' }}>
-                    <input type="text" placeholder='Ej: "saca 2 fideos"' value={mensajeIA} onChange={(e) => setMensajeIA(e.target.value)} style={{ flex: 1, padding: '11px 14px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', fontSize: '0.9rem', outline: 'none', color: '#0f172a' }} />
-                    <button type="submit" style={{ background: '#032b80', color: '#fff', border: 'none', borderRadius: '8px', padding: '0 14px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Send size={18} /></button>
-                  </form>
-                </div>
+
+                  <label style={{ fontSize: '0.9rem', fontWeight: 600, color: theme.textDark, display: 'block', marginTop: '20px', marginBottom: '10px' }}>Paso 2: Elige la Hora</label>
+                  <div style={styles.timeGrid}>
+                    {availableTimes.map(time => (
+                      <div key={time} onClick={() => setBookingTime(time)} style={{ padding: '10px', textAlign: 'center', borderRadius: '10px', cursor: 'pointer', backgroundColor: bookingTime === time ? theme.primary : theme.bg, color: bookingTime === time ? '#fff' : theme.textDark, border: `1px solid ${bookingTime === time ? theme.primary : theme.border}`, fontSize: '0.9rem', fontWeight: 500, transition: 'all 0.2s' }}>
+                        {time}
+                      </div>
+                    ))}
+                  </div>
+
+                  <label style={{ fontSize: '0.9rem', fontWeight: 600, color: theme.textDark, display: 'block', marginTop: '25px', marginBottom: '10px' }}>Paso 3: Tus Datos de Prueba</label>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <input type="text" placeholder="Nombre completo" className="form-input" required value={clientData.name} onChange={e => setClientData({...clientData, name: e.target.value})} />
+                    <input type="tel" placeholder="WhatsApp (+56 9...)" className="form-input" required value={clientData.phone} onChange={e => setClientData({...clientData, phone: e.target.value})} />
+                    <input type="email" placeholder="Correo electrónico (Recibirás la prueba aquí)" className="form-input" required value={clientData.email} onChange={e => setClientData({...clientData, email: e.target.value})} />
+                  </div>
+
+                  {formError && <p style={{ color: theme.error, fontSize: '0.85rem', marginTop: '10px' }}>{formError}</p>}
+                  
+                  <div style={{ marginTop: '25px' }}>
+                    <button type="submit" className="btn-main" disabled={isLoading}>
+                      {isLoading ? 'Procesando Demo...' : 'Confirmar Reserva de Prueba'}
+                    </button>
+                  </div>
+                </form>
               </div>
-
             </div>
-          </div>
-        )}
+          )}
 
-        {/* VISTA: VENTA DEL DÍA */}
-        {tab === 'home' && vistaActivaHome === 'venta' && (
-          <div style={{ background: '#fff', borderRadius: '16px', padding: '20px', border: '1px solid #cbd5e1', boxShadow: '0 4px 12px rgba(0,0,0,0.06)', maxWidth: '440px', margin: '0 auto' }}>
-            <h2 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#0f172a', margin: '0 0 16px 0', textAlign: 'center' }}>🛒 Recuento Venta del Día</h2>
-            <div style={{ marginBottom: '16px' }}>
-              <input type="text" placeholder="Buscar manual..." value={busquedaVenta} onChange={(e) => setBusquedaVenta(e.target.value)} style={{ width: '100%', padding: '11px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.95rem', outline: 'none', boxSizing: 'border-box', color: '#0f172a' }} />
-              {busquedaVenta && (
-                <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '10px', maxHeight: '180px', overflowY: 'auto', marginTop: '6px', zIndex: 10, position: 'relative' }}>
-                  {productos.filter(p => p.nombre.toLowerCase().includes(busquedaVenta.toLowerCase())).map(p => (
-                    <div key={p.id} onClick={() => { agregarAlCarrito(p); setBusquedaVenta(''); }} style={{ padding: '10px 14px', borderBottom: '1px solid #f1f5f9', cursor: 'pointer', fontSize: '0.9rem', fontWeight: 600, display: 'flex', justifyContent: 'space-between' }}>
-                      <span>{p.nombre}</span><span style={{ color: '#0284c7', fontWeight: 800 }}>+ Añadir</span>
+          {currentTab === 'book' && showSuccess && (
+            <div style={{ textAlign: 'center', padding: '40px 10px' }} className="fade-in">
+              <CheckCircle2 size={60} color={theme.primary} style={{ margin: '0 auto 15px' }} />
+              <h2 style={{ color: theme.textDark, marginBottom: '10px' }}>¡Demo Exitosa!</h2>
+              <p style={{ color: theme.textLight, fontSize: '0.95rem', marginBottom: '25px', lineHeight: 1.5 }}>
+                Hemos guardado la reserva en la base de datos (Firebase), enviado un correo de prueba a <strong>{clientData.email}</strong> y descargado tu comprobante PDF automático.
+              </p>
+              <button className="btn-main" onClick={resetBooking}>Volver al Inicio</button>
+            </div>
+          )}
+
+          {currentTab === 'admin' && !isAdminLoggedIn && (
+            <div className="fade-in">
+              <h2 style={{ fontSize: '1.2rem', marginBottom: '15px', fontWeight: 600 }}>Panel Admin VMC</h2>
+              <div style={{ ...styles.accordionCard, padding: '25px', border: `1px solid ${theme.border}` }}>
+                <p style={{ fontSize: '0.9rem', color: theme.textLight, marginBottom: '20px' }}>Acceso exclusivo. Usa <strong>demo</strong> / <strong>1234</strong> para probar el panel.</p>
+                <form onSubmit={handleAdminLogin}>
+                  <input type="text" placeholder="Usuario" className="form-input" style={{ marginBottom: '15px' }} value={loginData.user} onChange={e => setLoginData({...loginData, user: e.target.value})} />
+                  <input type="password" placeholder="Contraseña" className="form-input" style={{ marginBottom: '20px' }} value={loginData.pass} onChange={e => setLoginData({...loginData, pass: e.target.value})} />
+                  {loginError && <p style={{ color: theme.error, fontSize: '0.85rem', marginBottom: '10px' }}>{loginError}</p>}
+                  <button type="submit" className="btn-main">Ingresar al Panel</button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {currentTab === 'admin' && isAdminLoggedIn && (
+            <div className="fade-in">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+                <h2 style={{ fontSize: '1.2rem', margin: 0, fontWeight: 600 }}>Panel de Control (Demo)</h2>
+                <button onClick={() => setIsAdminLoggedIn(false)} style={{ background: 'none', border: 'none', color: theme.primary, cursor: 'pointer', fontSize: '0.9rem', fontWeight: 600 }}>Cerrar Sesión</button>
+              </div>
+              
+              {appointments.length === 0 ? (
+                <p style={{ textAlign: 'center', color: theme.textLight, padding: '20px' }}>No hay reservas de prueba activas.</p>
+              ) : (
+                appointments.map(appt => (
+                  <div key={appt.id} style={{ ...styles.accordionCard, padding: '20px', marginBottom: '15px', borderLeft: `5px solid ${theme.primary}`, border: `1px solid ${theme.border}` }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <strong style={{ fontSize: '1.05rem', color: theme.textDark }}>{appt.clientName}</strong>
+                      <span style={{ fontSize: '0.85rem', color: theme.textLight }}>{new Date(appt.timestamp).toLocaleDateString()}</span>
                     </div>
-                  ))}
-                </div>
+                    <p style={{ margin: '8px 0', fontSize: '0.95rem', color: theme.primaryDark, fontWeight: 500 }}>{appt.serviceName} - ⏰ {appt.time}</p>
+                    <p style={{ margin: '0 0 15px 0', fontSize: '0.85rem', color: theme.textLight }}>📅 {appt.dateStr} | ✉️ {appt.email}</p>
+                    <div style={{ display: 'flex', gap: '10px' }}>
+                      <a href={`https://wa.me/${appt.phone.replace(/\D/g,'')}`} target="_blank" rel="noreferrer" style={{ flex: 1, backgroundColor: theme.whatsapp, color: '#fff', padding: '10px', textAlign: 'center', borderRadius: '8px', textDecoration: 'none', fontSize: '0.9rem', fontWeight: 600, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '6px' }}>
+                        <MessageCircle size={16} /> WhatsApp
+                      </a>
+                      <button onClick={() => handleDeleteAppointment(appt.id, appt.clientName)} style={{ backgroundColor: '#FEE2E2', border: `1px solid ${theme.error}`, color: theme.error, padding: '10px 15px', borderRadius: '8px', cursor: 'pointer', transition: 'all 0.2s' }}><Trash2 size={18} /></button>
+                    </div>
+                  </div>
+                ))
               )}
             </div>
+          )}
+        </main>
 
-            {carritoVenta.length === 0 ? (
-              <p style={{ textAlign: 'center', color: '#94a3b8', fontSize: '0.9rem', margin: '30px 0' }}>El recuento está vacío. Habla con el Asistente IA para llenarlo.</p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '20px' }}>
-                {carritoVenta.map(item => (
-                  <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f8fafc', padding: '12px 14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                    <div>
-                      <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a' }}>{item.nombre}</div>
-                      <div style={{ fontSize: '0.8rem', color: '#64748b' }}>Cant: <strong>{formatStock(item.cantidad, item)}</strong></div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <button onClick={() => cambiarCantidadCarrito(item.id, esPesable(item) ? -0.5 : -1)} style={{ width: '34px', height: '34px', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '8px', fontSize: '1.1rem', fontWeight: 'bold', cursor: 'pointer' }}>-</button>
-                      <button onClick={() => cambiarCantidadCarrito(item.id, esPesable(item) ? 0.5 : 1)} style={{ width: '34px', height: '34px', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', fontSize: '1.1rem', fontWeight: 'bold', cursor: 'pointer' }}>+</button>
-                    </div>
-                  </div>
-                ))}
-                <button onClick={confirmarVentaDelDia} disabled={loading} style={{ width: '100%', marginTop: '14px', padding: '14px', background: '#032b80', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '1rem', cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.7 : 1 }}>
-                  {loading ? 'Procesando...' : 'Confirmar Recuento Final'}
-                </button>
-              </div>
-            )}
+        <nav style={styles.navBar}>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer', color: currentTab !== 'admin' ? theme.primary : theme.textLight, transition: 'color 0.3s' }} onClick={() => setCurrentTab('home')}>
+            <Home size={22} /><span style={{ fontSize: '0.75rem', marginTop: '4px', fontWeight: 500 }}>Inicio Demo</span>
           </div>
-        )}
-
-        {/* VISTA: INGRESAR MERCADERÍA */}
-        {tab === 'home' && vistaActivaHome === 'ingreso' && (
-          <div style={{ background: '#fff', borderRadius: '16px', padding: '20px', border: '1px solid #cbd5e1', boxShadow: '0 4px 12px rgba(0,0,0,0.06)', maxWidth: '440px', margin: '0 auto' }}>
-            <h2 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#0f172a', margin: '0 0 16px 0', textAlign: 'center' }}>📦 Ingreso de Mercadería</h2>
-            <form onSubmit={confirmarIngresoMercaderia} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: 800, color: '#475569', display: 'block', marginBottom: '6px' }}>BUSCAR PRODUCTO</label>
-                <input type="text" placeholder="Escribe el nombre del producto..." value={busquedaIngreso} onChange={(e) => setBusquedaIngreso(e.target.value)} style={{ width: '100%', padding: '11px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.95rem', outline: 'none', boxSizing: 'border-box', color: '#0f172a' }} />
-                {prodIngresoSeleccionado && <div style={{ background: '#e0f2fe', padding: '8px 12px', borderRadius: '8px', fontSize: '0.85rem', color: '#0369a1', marginTop: '6px', fontWeight: 700 }}>Seleccionado: {prodIngresoSeleccionado.nombre}</div>}
-                {busquedaIngreso && !prodIngresoSeleccionado && (
-                  <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '10px', maxHeight: '150px', overflowY: 'auto', marginTop: '6px' }}>
-                    {productos.filter(p => p.nombre.toLowerCase().includes(busquedaIngreso.toLowerCase())).map(p => (
-                      <div key={p.id} onClick={() => { setProdIngresoSeleccionado(p); setBusquedaIngreso(p.nombre); }} style={{ padding: '10px 14px', borderBottom: '1px solid #f1f5f9', cursor: 'pointer', fontSize: '0.9rem', fontWeight: 600 }}>{p.nombre}</div>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                <div>
-                  <label style={{ fontSize: '0.8rem', fontWeight: 800, color: '#475569', display: 'block', marginBottom: '6px' }}>SECTOR</label>
-                  <select value={sectorIngreso} onChange={(e) => setSectorIngreso(e.target.value)} style={{ width: '100%', padding: '11px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.95rem', background: '#f8fafc', outline: 'none', color: '#0f172a' }}>
-                    <option value="bodega">Bodega</option>
-                    <option value="sala">Sala</option>
-                  </select>
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.8rem', fontWeight: 800, color: '#475569', display: 'block', marginBottom: '6px' }}>GÓNDOLA</label>
-                  <input type="text" value={gondolaIngreso} onChange={(e) => setGondolaIngreso(e.target.value)} placeholder="Ej: 001" style={{ width: '100%', padding: '11px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.95rem', outline: 'none', boxSizing: 'border-box', color: '#0f172a' }} required />
-                </div>
-              </div>
-              <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: 800, color: '#475569', display: 'block', marginBottom: '6px' }}>CANTIDAD</label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <button type="button" onClick={() => setCantidadIngreso(Math.max(1, cantidadIngreso - 1))} style={{ width: '44px', height: '44px', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '10px', fontSize: '1.4rem', fontWeight: 'bold' }}>-</button>
-                  <input type="number" step="any" value={cantidadIngreso} onChange={(e) => setCantidadIngreso(e.target.value)} style={{ width: '100%', padding: '11px', borderRadius: '10px', border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '1.2rem', fontWeight: 800, textAlign: 'center', outline: 'none', boxSizing: 'border-box', color: '#0f172a' }} required />
-                  <button type="button" onClick={() => setCantidadIngreso(Number(cantidadIngreso) + 1)} style={{ width: '44px', height: '44px', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '10px', fontSize: '1.4rem', fontWeight: 'bold' }}>+</button>
-                </div>
-              </div>
-              <button type="submit" disabled={loading} style={{ width: '100%', marginTop: '10px', padding: '14px', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '1rem', cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.7 : 1 }}>
-                {loading ? 'Guardando red...' : 'Ingresar a Inventario'}
-              </button>
-            </form>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer', color: currentTab === 'admin' ? theme.primary : theme.textLight, transition: 'color 0.3s' }} onClick={() => setCurrentTab('admin')}>
+            <Lock size={22} /><span style={{ fontSize: '0.75rem', marginTop: '4px', fontWeight: 500 }}>Panel Admin</span>
           </div>
-        )}
-
-        {/* VISTA: DETALLE DE PRODUCTO */}
-        {productoDetalle && (
-          <div style={{ background: '#fff', borderRadius: '16px', padding: '20px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)' }}>
-            <h2 style={{ fontSize: '1.3rem', fontWeight: 800, color: '#0f172a', margin: '0 0 4px 0', textAlign: 'center' }}>{productoDetalle.nombre}</h2>
-            <p style={{ margin: '0 0 20px 0', fontSize: '0.85rem', color: '#64748b', textAlign: 'center' }}>{productoDetalle.categoria || 'Sin categoría'} {esPesable(productoDetalle) && '• (Kg)'}</p>
-            <div style={{ background: '#cbd5e1', borderRadius: '12px', padding: '16px 8px', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', textAlign: 'center', gap: '4px', marginBottom: '24px' }}>
-              <div><div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#0f172a' }}>{formatStock(productoDetalle.stock_sala, productoDetalle)}</div><div style={{ fontSize: '0.75rem', color: '#334155', fontWeight: 700, borderTop: '2px solid #94a3b8', paddingTop: '4px', margin: '4px 8px 0 8px' }}>Sala</div></div>
-              <div><div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#0f172a' }}>{formatStock(Number(productoDetalle.stock_actual || 0) + Number(productoDetalle.stock_sala || 0), productoDetalle)}</div><div style={{ fontSize: '0.75rem', color: '#334155', fontWeight: 700, borderTop: '2px solid #94a3b8', paddingTop: '4px', margin: '4px 8px 0 8px' }}>Existencia</div></div>
-              <div><div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#0f172a' }}>{formatStock(productoDetalle.stock_actual, productoDetalle)}</div><div style={{ fontSize: '0.75rem', color: '#334155', fontWeight: 700, borderTop: '2px solid #94a3b8', paddingTop: '4px', margin: '4px 8px 0 8px' }}>Bodega</div></div>
-            </div>
-            <button onClick={() => { setPasoAjuste(esPesable(productoDetalle) ? 0.5 : 1); setMostrarModalAjuste(true); }} style={{ width: '100%', padding: '14px', background: '#032b80', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}>Ajustar / Descontar</button>
-          </div>
-        )}
-
-        {/* VISTA: ALMACÉN (CATÁLOGO COMPLETO Y FILTROS ANIMADOS) */}
-        {tab === 'inventario' && !productoDetalle && (
-          <div>
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
-              <button onClick={() => setMostrarMenuFiltros(!mostrarMenuFiltros)} style={{ background: mostrarMenuFiltros || categoriaSeleccionada !== 'todas' ? '#032b80' : '#fff', border: '1px solid #cbd5e1', color: mostrarMenuFiltros || categoriaSeleccionada !== 'todas' ? '#fff' : '#64748b', borderRadius: '10px', padding: '10px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background 0.2s' }}><SlidersHorizontal size={20} /></button>
-              <div style={{ display: 'flex', alignItems: 'center', background: '#ffffff', padding: '10px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', flex: 1 }}>
-                <Search size={18} color="#64748b" style={{ marginRight: '10px', flexShrink: 0 }} />
-                <input type="text" placeholder="Buscar en bodega..." value={busqueda} onChange={(e) => setBusqueda(e.target.value)} style={{ border: 'none', outline: 'none', width: '100%', fontSize: '0.95rem', background: 'transparent', color: '#0f172a' }} />
-                {busqueda && <X size={16} color="#94a3b8" style={{ cursor: 'pointer' }} onClick={() => setBusqueda('')} />}
-              </div>
-            </div>
-
-            {/* Contenedor Animado de Filtros */}
-            <div style={{ 
-              maxHeight: mostrarMenuFiltros ? '400px' : '0px', 
-              opacity: mostrarMenuFiltros ? 1 : 0, 
-              overflow: 'hidden', 
-              transition: 'max-height 0.3s ease-in-out, opacity 0.3s ease-in-out' 
-            }}>
-              <div style={{ background: '#fff', borderRadius: '12px', padding: '16px', border: '1px solid #cbd5e1', marginBottom: '16px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)' }}>
-                <div style={{ marginBottom: '14px' }}>
-                  <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#64748b', display: 'block', marginBottom: '6px' }}>ORDENAR POR:</label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                    <button onClick={() => setOrden(orden === 'nombre_asc' ? 'nombre_desc' : 'nombre_asc')} style={{ padding: '8px', borderRadius: '6px', fontSize: '0.75rem', border: '1px solid #cbd5e1', background: orden.includes('nombre') ? '#032b80' : '#f8fafc', color: orden.includes('nombre') ? '#fff' : '#475569', fontWeight: 700, cursor: 'pointer' }}>Nombre ({orden === 'nombre_asc' ? 'A-Z' : 'Z-A'})</button>
-                    <button onClick={() => setOrden(orden === 'cant_desc' ? 'cant_asc' : 'cant_desc')} style={{ padding: '8px', borderRadius: '6px', fontSize: '0.75rem', border: '1px solid #cbd5e1', background: orden.includes('cant') ? '#032b80' : '#f8fafc', color: orden.includes('cant') ? '#fff' : '#475569', fontWeight: 700, cursor: 'pointer' }}>Cantidad ({orden === 'cant_desc' ? '+ a -' : '- a +'})</button>
-                  </div>
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#64748b', display: 'block', marginBottom: '6px' }}>CATEGORÍA:</label>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {categoriasUnicas.map(cat => (
-                      <button key={cat} onClick={() => { setCategoriaSeleccionada(cat); setMostrarMenuFiltros(false); }} style={{ padding: '6px 12px', borderRadius: '20px', fontSize: '0.75rem', border: '1px solid #cbd5e1', background: categoriaSeleccionada === cat ? '#0284c7' : '#f1f5f9', color: categoriaSeleccionada === cat ? '#fff' : '#334155', fontWeight: 600, cursor: 'pointer', textTransform: 'capitalize' }}>
-                        {cat === 'todas' ? 'Todas' : cat}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {loading ? <p style={{ textAlign: 'center', color: '#64748b', marginTop: '30px' }}>Cargando...</p> : productosFiltrados.length === 0 ? <p style={{ textAlign: 'center', color: '#94a3b8', marginTop: '30px' }}>No hay resultados.</p> : (
-              productosFiltrados.map((p) => {
-                const total = Number(p.stock_actual || 0) + Number(p.stock_sala || 0);
-                return (
-                  <div key={p.id} style={{ background: '#fff', borderRadius: '12px', padding: '14px 16px', marginBottom: '10px', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
-                    <div>
-                      <h3 style={{ fontSize: '1rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>{p.nombre}</h3>
-                      <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: '#64748b' }}>Total: <strong style={{ color: '#0284c7', fontSize: '0.85rem' }}>{formatStock(total, p)} {esPesable(p) ? '' : 'un.'}</strong></p>
-                    </div>
-                    <button onClick={() => setProductoDetalle(p)} style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Menu size={20} color="#0f172a" /></button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        )}
-
-        {/* VISTA: ESCÁNER QR */}
-        {tab === 'escaner' && !productoDetalle && (
-          <div>
-            <h2 style={{ fontSize: '1.25rem', fontWeight: 800, margin: '0 0 4px 0', color: '#0f172a' }}>Escáner de Bodega</h2>
-            <p style={{ margin: '0 0 16px 0', fontSize: '0.85rem', color: '#64748b' }}>Escanea códigos QR de repisa o barra.</p>
-            <div style={{ background: '#fff', borderRadius: '16px', padding: '20px', border: '1px solid #cbd5e1', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
-              <div style={{ background: '#f8fafc', border: '1px dashed #cbd5e1', borderRadius: '12px', minHeight: '180px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '16px', marginBottom: '16px' }}>
-                {camaraActiva ? <div id="reader" style={{ width: '100%', borderRadius: '8px', overflow: 'hidden' }}></div> : (
-                  <><Camera size={44} color="#94a3b8" style={{ marginBottom: '10px' }} /><p style={{ margin: 0, fontSize: '0.85rem', color: '#64748b', textAlign: 'center', fontWeight: 500 }}>{escaneado ? `Último: ${escaneado}` : 'Cámara inactiva'}</p></>
-                )}
-              </div>
-              <button onClick={() => setCamaraActiva(!camaraActiva)} style={{ width: '100%', padding: '12px', background: camaraActiva ? '#dc2626' : '#032b80', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 700, fontSize: '0.9rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                <Camera size={18} /> {camaraActiva ? 'Apagar' : 'Encender Cámara'}
-              </button>
-            </div>
-          </div>
-        )}
-
-      </main>
-
-      {/* MENÚ INFERIOR */}
-      <nav style={{ position: 'fixed', bottom: 0, left: 0, right: 0, background: '#fff', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-around', padding: '10px 0', zIndex: 20 }}>
-        <button onClick={() => cambiarTab('inventario')} style={{ background: 'none', border: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', color: (tab === 'inventario' && !productoDetalle) ? '#032b80' : '#64748b', cursor: 'pointer', flex: 1 }}>
-          <Package size={22} /><span style={{ fontSize: '0.70rem', marginTop: '2px', fontWeight: 600 }}>Almacén</span>
-        </button>
-        <button onClick={() => cambiarTab('home')} style={{ background: 'none', border: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', color: (tab === 'home' && !productoDetalle && !vistaActivaHome) ? '#032b80' : '#64748b', cursor: 'pointer', flex: 1 }}>
-          <Home size={22} /><span style={{ fontSize: '0.70rem', marginTop: '2px', fontWeight: 600 }}>Hogar</span>
-        </button>
-        <button onClick={() => cambiarTab('escaner')} style={{ background: 'none', border: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', color: (tab === 'escaner' && !productoDetalle) ? '#032b80' : '#64748b', cursor: 'pointer', flex: 1 }}>
-          <QrCode size={22} /><span style={{ fontSize: '0.70rem', marginTop: '2px', fontWeight: 600 }}>Escáner</span>
-        </button>
-      </nav>
-
-    </div>
+        </nav>
+      </div>
+    </>
   );
 }

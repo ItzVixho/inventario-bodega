@@ -10,9 +10,12 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@emailjs/browser": "^5.0.3",
     "@supabase/supabase-js": "^2.119.0",
+    "firebase": "^13.3.0",
     "html5-qrcode": "^2.3.8",
-    "lucide-react": "^1.68.0",
+    "jspdf": "^4.2.1",
+    "lucide-react": "^1.72.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
